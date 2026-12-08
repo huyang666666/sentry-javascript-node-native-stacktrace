@@ -1,0 +1,64 @@
+name: MindBuddy Electron build
+
+# Builds stack-trace.node for the Electron version MindBuddy ships.
+# Upstream sources are unchanged; only this workflow and mindbuddy/ are added.
+on:
+  push:
+    branches: ['mindbuddy/**']
+  workflow_dispatch:
+    inputs:
+      electron:
+        description: Electron version to build against
+        default: '39.8.10'
+
+env:
+  ELECTRON_VERSION: ${{ inputs.electron || '39.8.10' }}
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, platform: darwin, arch: arm64 }
+          - { os: macos-15, platform: darwin, arch: x64 }
+          - { os: windows-2022, platform: win32, arch: x64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build against Electron headers
+        shell: bash
+        run: |
+          npm install -g node-gyp@11
+          node-gyp rebuild --target="$ELECTRON_VERSION" --arch=${{ matrix.arch }} --dist-url=https://electronjs.org/headers
+          MAJOR="${ELECTRON_VERSION%%.*}"
+          NAME="stack-trace-${{ matrix.platform }}-${{ matrix.arch }}-electron${MAJOR}.node"
+          mkdir -p out
+          cp build/Release/stack-trace.node "out/$NAME"
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+      - name: Smoke test in Electron
+        shell: bash
+        run: |
+          mkdir -p smoke && cd smoke
+          npm_config_arch=${{ matrix.arch }} npm install --no-save --no-package-lock "electron@$ELECTRON_VERSION" >/dev/null
+          ELECTRON=$(node -p "require('electron')")
+          RUN=""
+          if [ "${{ matrix.platform }}" = darwin ] && [ "${{ matrix.arch }}" = x64 ]; then RUN="arch -x86_64"; fi
+          ELECTRON_RUN_AS_NODE=1 $RUN "$ELECTRON" ../mindbuddy/smoke.cjs "$GITHUB_WORKSPACE/out/$NAME"
+      - name: Checksum
+        shell: bash
+        run: |
+          cd out
+          if command -v shasum >/dev/null; then shasum -a 256 "$NAME" > "$NAME.sha256"; else sha256sum "$NAME" > "$NAME.sha256"; fi
+          cat "$NAME.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: out/*
